@@ -30,7 +30,7 @@ impl SectionKind {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct VoxelData {
     pub global_data: Option<GlobalData>,
     pub chunk: Option<Chunk>,
@@ -41,7 +41,7 @@ pub struct VoxelData {
     pub extras: HashMap<String, Vec<u8>>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct GlobalData {
     pub version: String,
     pub skyname: String,
@@ -86,13 +86,13 @@ pub struct GlobalData {
     pub diff_setting: Vec<u8>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Chunk{
     pub version: String,
     pub chunk: Vec<ChunkData>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ChunkData {
     pub length: u32,
     pub magic: u32,
@@ -103,24 +103,24 @@ pub struct ChunkData {
     pub data: Vec<u8>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Entity {
     pub version: String,
     pub entity: Vec<EntityData>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default, Clone)]
 pub struct EntityData {
     pub magic: Vec<u8>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Water {
     pub version: String,
     pub frontier_count: String,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Script {
     pub version: String,
     pub spec: Vec<u8>,
@@ -130,25 +130,25 @@ pub struct Script {
     pub script: Vec<ScriptData>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ScriptData {
     pub game_name: String,
     pub game_content: String,
 }
 
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Treeview {
     pub version: String,
     pub treeview: Vec<TreeviewData>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct TreeviewData {
     pub data: Vec<u8>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Section {
     pub name: String,
     pub data: Vec<u8>,
@@ -245,32 +245,29 @@ fn read_text_line<R: BufRead>(r: &mut R) -> io::Result<String> {
 }
 
 /* ────────────────────────────────────────────────────────── */
-/* 3.  global_data  섹션 파서                                 */
+/* global_data  섹션 파서                                 */
 /* ────────────────────────────────────────────────────────── */
 pub fn parse_global_data<R: BufRead + Seek>(r: &mut R) -> io::Result<GlobalData> {
-    println!("parse_global_data");
-    /* 헤더 한 줄 소비: "[global_data]\n" */
-    let mut dummy = String::new();
-    r.read_line(&mut dummy)?;        
+        
 
     let mut gd = GlobalData::default();
 
     /* 본문 반복 */
     loop {
-        /* 다음 바이트를 훔쳐봐서 섹션 종료 조건 검사 */
+        /* 다음 바이트로 섹션 종료 조건 검사 */
         match r.fill_buf()?.first().copied() {
             None | Some(b'[') => break,           // EOF or 다음 섹션
             _ => {}
         }
 
-        /* ---- (1) 키 + 구분자 읽기 ---- */
+        /* ----  키 + 구분자 읽기 ---- */
         let (key, sep) = match read_key_and_sep(r)? {
             Some(v) => v,
             None    => break,
         };
 
         if sep == b'=' {
-            /* ---- (2‑A) 텍스트 값 ---- */
+            /* ----  텍스트 값 ---- */
             let val = read_text_line(r)?;
             match key.as_str() {
                 "version" => gd.version = val,
@@ -278,7 +275,7 @@ pub fn parse_global_data<R: BufRead + Seek>(r: &mut R) -> io::Result<GlobalData>
                 _ => { /* 필요하면 로그 */ }
             }
         } else {
-            /* ---- (2‑B) 바이너리 값 ---- */
+            /* ----  바이너리 값 ---- */
             let len = r.read_u32::<LittleEndian>()? as usize;
 
 
@@ -350,7 +347,6 @@ pub fn parse_global_data<R: BufRead + Seek>(r: &mut R) -> io::Result<GlobalData>
             }
         }
     }
-    // 
     // println!("gd: {:?}", gd);
     Ok(gd)
 }
@@ -464,10 +460,75 @@ fn parse_chunk_data<R: BufRead + Seek>(r: &mut R) -> io::Result<Chunk> {
     Ok(chunk)
 }
 
+fn parse_entity_detail<R: BufRead + Seek>(r: &mut R) -> std::io::Result<Vec<EntityData>> {
+    r.seek(SeekFrom::Current(-1))?;
 
+    let mut entities = Vec::new();
 
-fn parse_entity_data<R: BufRead + Seek>(reader: &mut R) -> std::io::Result<Entity> {
-    let entity = Entity::default();
+    loop {
+        let start_flag = {
+            let mut b = [0u8; 1];
+            if r.read_exact(&mut b).is_err() { break }
+            b[0]
+        };
+        if start_flag != b':' {
+            break;
+        }
+
+        let len = r.read_u32::<LittleEndian>()? as usize;
+        let mut buf = vec![0u8; len];
+        r.read_exact(&mut buf)?;
+        if buf.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "chunk blob truncated"));
+        }
+        if buf.last() == Some(&b'\n') { buf.pop(); }  // LF 제거
+        entities.push(EntityData { magic: buf });
+        
+        //End Byte
+        r.seek(SeekFrom::Current(1))?;
+
+        let mut peek_buf = [0u8; 1];
+        if r.read_exact(&mut peek_buf).is_ok() && peek_buf[0] == b'+' {
+            // 청크 연결 플래그
+        } else {
+            // 연결플래그가 아닐경우 커서 되돌림
+            r.seek(SeekFrom::Current(-1))?;
+            break;
+        }
+    }
+    Ok(entities)
+}
+
+fn parse_entity_data<R: BufRead + Seek>(r: &mut R) -> std::io::Result<Entity> {
+    let mut entity = Entity::default();
+
+    loop {
+        match r.fill_buf()?.first().copied() {
+            None | Some(b'[') => break,
+            _ => {}
+        }
+
+        let (key, sep) = match read_key_and_sep(r)? {
+            Some(v) => v,
+            None    => break,
+        };
+
+        if sep == b'=' {
+            let val = read_text_line(r)?;
+            match key.as_str() {
+                "version" => entity.version = val,
+                _ => {}
+            }
+        } 
+
+        if key == "entity" {
+            entity.entity = parse_entity_detail(r)?;
+
+        }
+        
+
+    }
+
     Ok(entity)
 }
 
@@ -572,8 +633,49 @@ fn parse_script_data<R: BufRead + Seek>(r: &mut R) -> std::io::Result<Script> {
     Ok(script)
 }
 
-fn parse_treeview_data<R: BufRead + Seek>(reader: &mut R) -> std::io::Result<Treeview> {
-    let treeview = Treeview::default();
+fn parse_treeview_data<R: BufRead + Seek>(r: &mut R) -> std::io::Result<Treeview> {
+    let mut treeview = Treeview::default();
+
+    loop {
+        match r.fill_buf()?.first().copied() {
+            None | Some(b'[') => break,
+            _ => {}
+        }
+
+        let (key, sep) = match read_key_and_sep(r)? {
+            Some(v) => v,
+            None    => break,
+        };
+
+        if sep == b'=' {
+            let val = read_text_line(r)?;
+            match key.as_str() {
+                "version" => treeview.version = val,
+                _ => {}
+            }
+        } else {
+            // 바이너리 데이터
+            let len = r.read_u32::<LittleEndian>()? as usize;
+            let mut data = vec![0u8; len];
+            r.read_exact(&mut data)?;
+
+            /* 줄바꿈(LF 또는 CRLF) 소비 */
+            let mut nl = [0u8; 1];
+            if r.read_exact(&mut nl).is_ok() {
+                if nl[0] == b'\r' {
+                    r.read_exact(&mut nl)?;        // 기대하는 LF
+                } else if nl[0] != b'\n' {
+                    /* 예상치 못한 바이트 → 되돌려서 다음 루프에서 처리 */
+                    r.seek(SeekFrom::Current(-1))?;
+                }
+            }
+            match key.as_str() {
+                "treeview" => treeview.treeview.push(TreeviewData { data }),
+                _ => {}
+            }
+        }
+    }
+    // println!("treeview: {:?}", treeview);
     Ok(treeview)
 }
 
@@ -590,9 +692,11 @@ pub fn parse_dec_data<P: AsRef<Path>>(path: P) -> io::Result<VoxelData> {
             SectionKind::Entity     => vd.entity      = Some(parse_entity_data(&mut r)?),
             SectionKind::Water      => vd.water       = Some(parse_water_data(&mut r)?),
             SectionKind::Script     => vd.script      = Some(parse_script_data(&mut r)?),
+            // SectionKind::Script     => {}
             SectionKind::Treeview   => vd.treeview    = Some(parse_treeview_data(&mut r)?),
             SectionKind::Unknown(_) => { /* skip */ }
         }
     }
+    // println!("vd: {:?}", vd);
     Ok(vd)
 }
